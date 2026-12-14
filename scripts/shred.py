@@ -46,16 +46,51 @@ AGENT_PROCESSES = ("claude", "codex", "cursor", "aider")
 
 
 # A repository's own config can name programs for git to run (a file-system
-# monitor, hooks). Looking at a repository must never run them.
-GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
-GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+# monitor, hooks, an ssh command, content filters). Looking at a repository
+# must never run them, and never reach the network (a partial clone would
+# otherwise fetch what it lacks).
+GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=false")
+GIT_ENV = {
+    **os.environ,
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "",
+}
+
+_filters: dict[str, tuple[str, ...]] = {}
+
+
+def filters_off(repo: Path | str) -> tuple[str, ...]:
+    """Switches off the content filters this repository's own config defines
+    (reading config runs nothing). The person's global ones, such as Git LFS,
+    are theirs and stay. A file such a filter would have rewritten then shows
+    as changed, so its worktree is kept: the safe side."""
+    key = str(repo)
+    if key not in _filters:
+        names: set[str] = set()
+        for scope in ("--local", "--worktree"):
+            try:
+                done = subprocess.run(
+                    ["git", "-C", key, "config", scope, "--name-only", "--get-regexp", r"^filter\."],
+                    capture_output=True, text=True, timeout=30, env=GIT_ENV,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            for line in done.stdout.splitlines():
+                names.add(line.strip()[len("filter."):].rsplit(".", 1)[0])
+        flags: list[str] = []
+        for name in sorted(names):
+            flags += ["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.smudge=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false"]
+        _filters[key] = tuple(flags)
+    return _filters[key]
 
 
 def git(repo: Path | str, *args: str) -> tuple[int, str]:
     """Run git in `repo`; returns (exit code, stdout). Never raises."""
     try:
         done = subprocess.run(
-            [*GIT, "-C", str(repo), *args],
+            [*GIT, *filters_off(repo), "-C", str(repo), *args],
             capture_output=True,
             text=True,
             timeout=120,
