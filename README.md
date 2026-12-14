@@ -42,10 +42,14 @@ python3 scripts/shred.py ~/code ~/work --apply   # remove what the report calls 
 
 Scanning is safe on repositories you have not vetted: it never runs a
 program a repository's own config names, and never reaches the network. A
-repository whose config could do that is reported as not inspected; pass
-`--trust-config` for ones that are yours.
+repository whose own config sets anything outside a short list of harmless
+settings is reported as not inspected; add `--trust <repo>` for one that is
+yours.
 
-Options: `--json`, `--depth N`, `--trust-config`, `--include-external` (also clear merged,
+Files git ignores (`.env`, `node_modules`, build output) do not count as
+work: a merged worktree is removed with them.
+
+Options: `--json`, `--depth N`, `--trust REPO`, `--include-external` (also clear merged,
 clean worktrees that live outside the scanned folders, such as in another
 app's data folder), `--all-merged-branches`.
 

@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -47,9 +48,17 @@ AGENT_PROCESSES = ("claude", "codex", "cursor", "aider")
 
 # Looking at a repository must never run a program it names, and never reach
 # the network. Two layers: these switches on every call, and `risky_config`
-# below, which leaves alone any repository whose own config could make git
-# run something.
-GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=false")
+# below, which leaves alone any repository whose own config sets anything not
+# known to be harmless.
+GIT = (
+    "git",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.sshCommand=false",
+    # A repository may not hide its untracked files from the "is it clean"
+    # check, here or inside `git worktree remove`.
+    "-c", "status.showUntrackedFiles=all",
+)
 GIT_ENV = {
     **os.environ,
     "GIT_OPTIONAL_LOCKS": "0",
@@ -58,19 +67,33 @@ GIT_ENV = {
     "GIT_ALLOW_PROTOCOL": "",
 }
 
-# Config keys through which a repository can make git run a program or read
-# another config file. core.fsmonitor, core.hooksPath and core.sshCommand are
-# not here: every call overrides them (GIT above), and hooksPath is common in
-# ordinary projects. The person's global config is theirs and is not looked at.
-RISKY_KEYS = re.compile(
-    r"^(filter|hook|include|includeif|alias|credential|pager|url|protocol|gpg|trailer|receive|uploadpack|safe)\."
-    r"|^core\.(pager|editor|gitproxy|askpass|alternaterefscommand|worktree)$"
-    r"|^diff\.(external$|.*\.(textconv|command)$)"
-    r"|^merge\..*\.driver$"
-    r"|^remote\..*\.(uploadpack|receivepack|vcs|proxy)$"
-    r"|^submodule\..*\.update$"
-    r"|^(sequence\.editor|interactive\.difffilter)$"
+# The config keys known to be harmless: none of them can make git run a
+# program, read another file as config, or hide files from the checks below.
+# A repository that sets anything else is left alone. An allowlist, because
+# git keeps gaining settings that run things and a list of the dangerous ones
+# is always one short. core.fsmonitor, core.hooksPath and core.sshCommand are
+# allowed only because every call overrides them (GIT above). The person's
+# global config is theirs and is not looked at.
+SAFE_KEYS = re.compile(
+    r"^core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks"
+    r"|autocrlf|eol|safecrlf|quotepath|untrackedcache|sparsecheckout|sparsecheckoutcone|splitindex|commitgraph"
+    r"|multipackindex|compression|bigfilethreshold|abbrev|longpaths|fsmonitor|hookspath|sshcommand)$"
+    r"|^remote\.[^.]+\.(url|pushurl|fetch|push|tagopt|prune|mirror|promisor|partialclonefilter|skipdefaultupdate|gh-resolved)$"
+    r"|^branch\..+\.(remote|merge|rebase|pushremote|description|gh-merge-base|vscode-merge-base|github-pr-owner-number|gk-[a-z-]+)$"
+    r"|^user\.(name|email|signingkey)$"
+    r"|^extensions\.(worktreeconfig|objectformat|partialclone|refstorage)$"
+    r"|^submodule\.(active|.+\.(url|active))$"
+    r"|^(pull\.(rebase|ff)|push\.(default|autosetupremote|followtags)|fetch\.(prune|prunetags)|init\.defaultbranch"
+    r"|merge\.(ff|conflictstyle)|rebase\.(autostash|autosquash)|commit\.gpgsign|tag\.gpgsign"
+    r"|rerere\.(enabled|autoupdate)|lfs\.repositoryformatversion)$"
+    r"|^(color|advice|gc|maintenance|index|pack|feature|log|blame|column)\.[a-z0-9.-]+$"
 )
+
+
+def shown(key: str) -> str:
+    """A config key as it is safe to print: a repository chooses its own key
+    names, and the report is read in a terminal and by an agent."""
+    return key if re.fullmatch(r"[a-z0-9.-]{1,60}", key) else "a setting with an unusual name"
 
 
 def config_keys(path: Path | str, scope: str) -> list[str] | None:
@@ -104,8 +127,8 @@ def risky_config(path: Path | str) -> str | None:
             return "its worktree config can't be read"
         keys += own
     for key in keys:
-        if RISKY_KEYS.search(key):
-            return f"its config sets {key}, which can make git run a program"
+        if not SAFE_KEYS.search(key):
+            return f"its config sets {shown(key)}, which is not known to be harmless"
     return None
 
 
@@ -230,8 +253,9 @@ def inside(path: Path, roots: list[Path]) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
-def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged: bool, trust: bool) -> dict:
+def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged: bool, trusted: set[Path]) -> dict:
     report: dict = {"repo": str(repo), "main": None, "skipped": None, "worktrees": [], "branches": [], "junk": []}
+    trust = repo.resolve() in trusted
     risk = None if trust else risky_config(repo)
     if risk:
         report["skipped"] = risk
@@ -267,7 +291,7 @@ def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged:
             item.update(action="keep", why="it has submodules: check it by hand")
             report["worktrees"].append(item)
             continue
-        code, status = git(path, "status", "--porcelain", "--ignore-submodules=all")
+        code, status = git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all")
         changed = [line for line in status.splitlines() if not line.startswith("??")]
         untracked = [line for line in status.splitlines() if line.startswith("??")]
         head = entry.get("HEAD", "")
@@ -376,7 +400,7 @@ def print_report(reports: list[dict]) -> None:
     freed = 0
     for report in reports:
         if report["skipped"]:
-            print(f"\n{short(report['repo'])}\n  NOT INSPECTED: {report['skipped']}. Look at it yourself, or pass --trust-config if the repository is yours.")
+            print(f"\n{short(report['repo'])}\n  NOT INSPECTED: {report['skipped']}. If this repository is yours and you trust it, add: --trust {shlex.quote(short(report['repo']))}")
             continue
         if not (report["worktrees"] or report["branches"] or report["junk"]):
             continue
@@ -401,7 +425,7 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     parser.add_argument("--depth", type=int, default=4, help="how many folders deep to look for repositories (default 4)")
     parser.add_argument("--include-external", action="store_true", help="also remove merged, clean worktrees outside the scanned folders (another app may manage those)")
-    parser.add_argument("--trust-config", action="store_true", help="also inspect repositories whose own config can make git run programs (filters, hooks, includes); only for repositories you trust")
+    parser.add_argument("--trust", action="append", default=[], metavar="REPO", help="inspect this repository even though its own config sets things not known to be harmless (filters, hooks, includes); repeat for more. Only for repositories that are yours")
     parser.add_argument("--all-merged-branches", action="store_true", help="delete every merged branch, not only ones named like an agent's")
     args = parser.parse_args()
 
@@ -415,7 +439,8 @@ def main() -> int:
     for root in roots:
         repos.extend(repo for repo in find_repos(root, args.depth) if repo not in repos)
 
-    reports = [scan_repo(repo, roots, args.include_external, args.all_merged_branches, args.trust_config) for repo in repos]
+    trusted = {Path(os.path.expanduser(path)).resolve() for path in args.trust}
+    reports = [scan_repo(repo, roots, args.include_external, args.all_merged_branches, trusted) for repo in repos]
     log: list[str] = []
     if args.apply:
         for report in reports:
