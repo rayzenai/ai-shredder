@@ -45,14 +45,21 @@ SKIP_DIRS = {"node_modules", "vendor", ".venv", "venv", "target", "dist", "build
 AGENT_PROCESSES = ("claude", "codex", "cursor", "aider")
 
 
+# A repository's own config can name programs for git to run (a file-system
+# monitor, hooks). Looking at a repository must never run them.
+GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+
+
 def git(repo: Path | str, *args: str) -> tuple[int, str]:
     """Run git in `repo`; returns (exit code, stdout). Never raises."""
     try:
         done = subprocess.run(
-            ["git", "-C", str(repo), *args],
+            [*GIT, "-C", str(repo), *args],
             capture_output=True,
             text=True,
             timeout=120,
+            env=GIT_ENV,
         )
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -143,6 +150,16 @@ def lock_holder_alive(reason: str) -> bool:
     return bool(command) and any(name in command for name in AGENT_PROCESSES)
 
 
+def is_untracked_folder(repo: Path, name: str) -> bool:
+    """True only when git answers, and says it tracks nothing in the folder.
+    Any failure counts as "tracked": a folder is deleted only on a clear no."""
+    path = repo / name
+    if path.is_symlink() or not path.is_dir():
+        return False
+    code, tracked = git(repo, "ls-files", "--", name)
+    return code == 0 and tracked == ""
+
+
 def folder_size(path: Path) -> int:
     try:
         done = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True, timeout=120)
@@ -212,7 +229,7 @@ def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged:
 
     for name in JUNK_DIRS:
         path = repo / name
-        if path.is_dir() and git(repo, "ls-files", "--error-unmatch", name)[0] != 0:
+        if is_untracked_folder(repo, name):
             report["junk"].append({"path": str(path), "size": folder_size(path), "action": "remove", "why": "untracked agent output"})
 
     return report
@@ -252,6 +269,11 @@ def apply(report: dict) -> list[str]:
         log.append(f"{'deleted' if code == 0 else 'left (git did not call it merged)'} branch {branch['name']} in {repo}")
 
     for junk in report["junk"]:
+        # Asked again at the last moment: it may have been added since the report.
+        if not is_untracked_folder(repo, Path(junk["path"]).name):
+            junk["done"] = False
+            log.append(f"left {junk['path']}: git tracks files in it now")
+            continue
         try:
             shutil.rmtree(junk["path"])
             junk["done"] = True
