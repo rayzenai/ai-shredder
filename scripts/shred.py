@@ -45,10 +45,10 @@ SKIP_DIRS = {"node_modules", "vendor", ".venv", "venv", "target", "dist", "build
 AGENT_PROCESSES = ("claude", "codex", "cursor", "aider")
 
 
-# A repository's own config can name programs for git to run (a file-system
-# monitor, hooks, an ssh command, content filters). Looking at a repository
-# must never run them, and never reach the network (a partial clone would
-# otherwise fetch what it lacks).
+# Looking at a repository must never run a program it names, and never reach
+# the network. Two layers: these switches on every call, and `risky_config`
+# below, which leaves alone any repository whose own config could make git
+# run something.
 GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=false")
 GIT_ENV = {
     **os.environ,
@@ -58,39 +58,62 @@ GIT_ENV = {
     "GIT_ALLOW_PROTOCOL": "",
 }
 
-_filters: dict[str, tuple[str, ...]] = {}
+# Config keys through which a repository can make git run a program or read
+# another config file. core.fsmonitor, core.hooksPath and core.sshCommand are
+# not here: every call overrides them (GIT above), and hooksPath is common in
+# ordinary projects. The person's global config is theirs and is not looked at.
+RISKY_KEYS = re.compile(
+    r"^(filter|hook|include|includeif|alias|credential|pager|url|protocol|gpg|trailer|receive|uploadpack|safe)\."
+    r"|^core\.(pager|editor|gitproxy|askpass|alternaterefscommand|worktree)$"
+    r"|^diff\.(external$|.*\.(textconv|command)$)"
+    r"|^merge\..*\.driver$"
+    r"|^remote\..*\.(uploadpack|receivepack|vcs|proxy)$"
+    r"|^submodule\..*\.update$"
+    r"|^(sequence\.editor|interactive\.difffilter)$"
+)
 
 
-def filters_off(repo: Path | str) -> tuple[str, ...]:
-    """Switches off the content filters this repository's own config defines
-    (reading config runs nothing). The person's global ones, such as Git LFS,
-    are theirs and stay. A file such a filter would have rewritten then shows
-    as changed, so its worktree is kept: the safe side."""
-    key = str(repo)
-    if key not in _filters:
-        names: set[str] = set()
-        for scope in ("--local", "--worktree"):
-            try:
-                done = subprocess.run(
-                    ["git", "-C", key, "config", scope, "--name-only", "--get-regexp", r"^filter\."],
-                    capture_output=True, text=True, timeout=30, env=GIT_ENV,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            for line in done.stdout.splitlines():
-                names.add(line.strip()[len("filter."):].rsplit(".", 1)[0])
-        flags: list[str] = []
-        for name in sorted(names):
-            flags += ["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.smudge=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false"]
-        _filters[key] = tuple(flags)
-    return _filters[key]
+def config_keys(path: Path | str, scope: str) -> list[str] | None:
+    """The keys one config file sets, lowercased; None when git can't say.
+    Reading config runs nothing, and includes are not followed."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(path), "config", scope, "--no-includes", "--name-only", "-z", "--list"],
+            capture_output=True, text=True, timeout=30, env=GIT_ENV,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return [key.lower() for key in done.stdout.split("\0") if key]
+
+
+def risky_config(path: Path | str) -> str | None:
+    """Why this repository or worktree is not safe to inspect, or None.
+    Anything unreadable counts as unsafe."""
+    local = config_keys(path, "--local")
+    if local is None:
+        return "its config can't be read"
+    keys = list(local)
+    if "extensions.worktreeconfig" in local:
+        code, file = git(path, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree")
+        if code != 0:
+            return "its worktree config can't be found"
+        own = config_keys(path, "--worktree") if Path(file).exists() else []
+        if own is None:
+            return "its worktree config can't be read"
+        keys += own
+    for key in keys:
+        if RISKY_KEYS.search(key):
+            return f"its config sets {key}, which can make git run a program"
+    return None
 
 
 def git(repo: Path | str, *args: str) -> tuple[int, str]:
     """Run git in `repo`; returns (exit code, stdout). Never raises."""
     try:
         done = subprocess.run(
-            [*GIT, *filters_off(repo), "-C", str(repo), *args],
+            [*GIT, "-C", str(repo), *args],
             capture_output=True,
             text=True,
             timeout=120,
@@ -207,9 +230,14 @@ def inside(path: Path, roots: list[Path]) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
-def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged: bool) -> dict:
+def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged: bool, trust: bool) -> dict:
+    report: dict = {"repo": str(repo), "main": None, "skipped": None, "worktrees": [], "branches": [], "junk": []}
+    risk = None if trust else risky_config(repo)
+    if risk:
+        report["skipped"] = risk
+        return report
     refs = main_refs(repo)
-    report: dict = {"repo": str(repo), "main": refs[0] if refs else None, "worktrees": [], "branches": [], "junk": []}
+    report["main"] = refs[0] if refs else None
     checked_out: set[str] = set()
 
     code, out = git(repo, "branch", "--show-current")
@@ -229,7 +257,17 @@ def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged:
         if branch:
             checked_out.add(branch)
         item["size"] = folder_size(path)
-        code, status = git(path, "status", "--porcelain")
+        risk = None if trust else risky_config(path)
+        if risk:
+            item.update(action="keep", why=f"not inspected: {risk}")
+            report["worktrees"].append(item)
+            continue
+        if (path / ".gitmodules").exists():
+            # A submodule has a config of its own, and work of its own.
+            item.update(action="keep", why="it has submodules: check it by hand")
+            report["worktrees"].append(item)
+            continue
+        code, status = git(path, "status", "--porcelain", "--ignore-submodules=all")
         changed = [line for line in status.splitlines() if not line.startswith("??")]
         untracked = [line for line in status.splitlines() if line.startswith("??")]
         head = entry.get("HEAD", "")
@@ -337,6 +375,9 @@ def print_report(reports: list[dict]) -> None:
     labels = {"remove": "REMOVE", "prune": "FORGET", "keep": "keep  ", "external": "skip  ", "delete": "DELETE"}
     freed = 0
     for report in reports:
+        if report["skipped"]:
+            print(f"\n{short(report['repo'])}\n  NOT INSPECTED: {report['skipped']}. Look at it yourself, or pass --trust-config if the repository is yours.")
+            continue
         if not (report["worktrees"] or report["branches"] or report["junk"]):
             continue
         print(f"\n{short(report['repo'])}  (main: {report['main'] or 'unknown'})")
@@ -360,6 +401,7 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     parser.add_argument("--depth", type=int, default=4, help="how many folders deep to look for repositories (default 4)")
     parser.add_argument("--include-external", action="store_true", help="also remove merged, clean worktrees outside the scanned folders (another app may manage those)")
+    parser.add_argument("--trust-config", action="store_true", help="also inspect repositories whose own config can make git run programs (filters, hooks, includes); only for repositories you trust")
     parser.add_argument("--all-merged-branches", action="store_true", help="delete every merged branch, not only ones named like an agent's")
     args = parser.parse_args()
 
@@ -373,7 +415,7 @@ def main() -> int:
     for root in roots:
         repos.extend(repo for repo in find_repos(root, args.depth) if repo not in repos)
 
-    reports = [scan_repo(repo, roots, args.include_external, args.all_merged_branches) for repo in repos]
+    reports = [scan_repo(repo, roots, args.include_external, args.all_merged_branches, args.trust_config) for repo in repos]
     log: list[str] = []
     if args.apply:
         for report in reports:

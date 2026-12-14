@@ -40,7 +40,12 @@ python3 scripts/shred.py ~/code ~/work           # report, changes nothing
 python3 scripts/shred.py ~/code ~/work --apply   # remove what the report calls safe
 ```
 
-Options: `--json`, `--depth N`, `--include-external` (also clear merged,
+Scanning is safe on repositories you have not vetted: it never runs a
+program a repository's own config names, and never reaches the network. A
+repository whose config could do that is reported as not inspected; pass
+`--trust-config` for ones that are yours.
+
+Options: `--json`, `--depth N`, `--trust-config`, `--include-external` (also clear merged,
 clean worktrees that live outside the scanned folders, such as in another
 app's data folder), `--all-merged-branches`.
 
