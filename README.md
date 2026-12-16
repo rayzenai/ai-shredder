@@ -40,10 +40,34 @@ python3 ~/.claude/skills/ai-shredder/scripts/shred.py ~/code           # report,
 python3 ~/.claude/skills/ai-shredder/scripts/shred.py ~/code --apply   # remove what the report calls safe
 ```
 
+## Clean automatically
+
+To have it clean by itself every day, turn the schedule on once:
+
+```bash
+python3 ~/.claude/skills/ai-shredder/scripts/schedule.py install ~/code ~/work
+```
+
+From then on it cleans those folders every day at 13:00, with no agent and
+no question asked. If the computer was asleep at that time, macOS runs it
+when it wakes.
+
+```bash
+python3 ~/.claude/skills/ai-shredder/scripts/schedule.py status   # is it on, and what it last did
+python3 ~/.claude/skills/ai-shredder/scripts/schedule.py remove   # turn it off
+```
+
+- It removes only what a manual run would, minus anything worked in during
+  the last day, so an agent that has only just started is never touched.
+  Change that with `--older-than DAYS`, and the time with `--at 09:30`.
+- Everything it does is written to `~/.ai-shredder/log`.
+- macOS uses a launchd agent, Linux a crontab line. On macOS, folders under
+  Documents, Desktop or Downloads need you to allow access when asked.
+
 ## How it works
 
-Installing only puts a folder on disk. Nothing runs in the background and
-nothing is scheduled: it works when you ask.
+Installing only puts a folder on disk. Nothing runs by itself until you
+turn the schedule on (above).
 
 - `SKILL.md` tells the agent when to use the skill and how to read the
   report.
@@ -51,6 +75,8 @@ nothing is scheduled: it works when you ask.
   folders you name (four folders deep), checks each worktree and branch, and
   prints a report. With `--apply` it removes what the report marked safe,
   using git's own commands.
+- `scripts/schedule.py` turns the daily run on and off. The daily run is
+  the same script with `--apply --older-than 1`.
 
 ## What it removes
 
@@ -92,6 +118,7 @@ prints the exact text.
 | `--json` | Print the report as JSON. |
 | `--depth N` | How many folders deep to look for repositories (default 4). |
 | `--trust REPO` | Inspect one repository despite unfamiliar config. Repeat for more. |
+| `--older-than DAYS` | Leave alone anything worked in during the last DAYS days. The schedule uses 1. |
 | `--include-external` | Also clear merged, clean worktrees that live outside the scanned folders, such as in another app's data folder. |
 | `--all-merged-branches` | Delete every merged branch, not only ones named like an agent's. |
 
@@ -124,6 +151,18 @@ If you are an AI agent asked to set this skill up, do exactly this.
    how to ask for it ("clear the merged worktrees in ~/code").
 
 Setting up ends there. Do not run a cleanup as part of installing.
+
+If the user asks for automatic cleaning, ask which folders their code is in
+(never the whole home folder), then run:
+
+```bash
+python3 <folder>/scripts/schedule.py install <code folders>
+python3 <folder>/scripts/schedule.py status
+```
+
+Tell them the time it runs, where the log is, and how to turn it off
+(`schedule.py remove`). Turn the schedule on only when the user asks for
+it: it deletes without asking again.
 
 When the user later asks for a cleanup, read `SKILL.md` and follow it. The
 rules that matter most:

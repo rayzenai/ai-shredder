@@ -48,7 +48,29 @@ to four folders deep.
    with its reason, so the user can decide about it.
 
 With no folder given it looks at the current directory. `--json` prints the
-report for further processing.
+report for further processing. `--older-than DAYS` leaves alone anything
+worked in during the last DAYS days.
+
+## Cleaning automatically
+
+When the user wants this to happen by itself ("auto clean", "every day",
+"without me asking"), turn the schedule on with the folders their code is
+in. Ask for the folders if they have not named them; never use the whole
+home folder.
+
+```bash
+python3 <skill-dir>/scripts/schedule.py install ~/code ~/work   # every day at 13:00
+python3 <skill-dir>/scripts/schedule.py status                  # on or off, and the last runs
+python3 <skill-dir>/scripts/schedule.py remove                  # turn it off
+```
+
+The daily run is `shred.py --apply --older-than 1`: the same rule as a
+manual run, and it also leaves alone anything worked in during the last day,
+because an agent that has only just started has a merged, clean worktree
+too. `--at HH:MM` changes the time, `--older-than DAYS` the age. It writes
+what it did to `~/.ai-shredder/log`. Turn it on only when the user asks for
+automatic cleaning, since it deletes without asking again, and tell them
+when it runs, where the log is and how to turn it off.
 
 ## What the report means
 

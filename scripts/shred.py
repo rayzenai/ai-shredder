@@ -23,6 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # Branch names agents give their own work. Only merged branches matching one
@@ -249,11 +250,33 @@ def folder_size(path: Path) -> int:
         return 0
 
 
+def last_touched(path: Path) -> float:
+    """When a worktree was last worked in, as far as its own files say: the
+    newest of its folder and git's HEAD, index and log for it. 0 when
+    nothing can be read, which callers must not take for "old"."""
+    marks = [path]
+    code, admin = git(path, "rev-parse", "--absolute-git-dir")
+    if code == 0 and admin:
+        marks += [Path(admin) / name for name in ("HEAD", "index", "logs/HEAD")]
+    newest = 0.0
+    for mark in marks:
+        try:
+            newest = max(newest, mark.stat().st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def too_new(touched: float, min_age: float) -> bool:
+    """With a minimum age asked for, anything newer, or of unknown age, stays."""
+    return min_age > 0 and (touched == 0 or time.time() - touched < min_age)
+
+
 def inside(path: Path, roots: list[Path]) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
-def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged: bool, trusted: set[Path]) -> dict:
+def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged: bool, trusted: set[Path], min_age: float = 0) -> dict:
     report: dict = {"repo": str(repo), "main": None, "skipped": None, "worktrees": [], "branches": [], "junk": []}
     trust = repo.resolve() in trusted
     risk = None if trust else risky_config(repo)
@@ -307,6 +330,9 @@ def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged:
             item.update(action="keep", why=f"locked: {entry['locked'] or 'no reason given'}")
         elif not include_external and not inside(path.resolve(), roots):
             item.update(action="external", why="merged and clean, but outside the folders scanned: another app may manage it")
+        elif too_new(last_touched(path), min_age):
+            # An agent that has only just started has a merged, clean worktree too.
+            item.update(action="keep", why="merged and clean, but worked in too recently")
         else:
             item.update(action="remove", why="merged and clean", stale_lock="locked" in entry)
         report["worktrees"].append(item)
@@ -327,6 +353,12 @@ def scan_repo(repo: Path, roots: list[Path], include_external: bool, all_merged:
     for name in JUNK_DIRS:
         path = repo / name
         if is_untracked_folder(repo, name):
+            try:
+                touched = path.stat().st_mtime
+            except OSError:
+                touched = 0.0
+            if too_new(touched, min_age):
+                continue
             report["junk"].append({"path": str(path), "size": folder_size(path), "action": "remove", "why": "untracked agent output"})
 
     return report
@@ -427,7 +459,10 @@ def main() -> int:
     parser.add_argument("--include-external", action="store_true", help="also remove merged, clean worktrees outside the scanned folders (another app may manage those)")
     parser.add_argument("--trust", action="append", default=[], metavar="REPO", help="inspect this repository even though its own config sets things not known to be harmless (filters, hooks, includes); repeat for more. Only for repositories that are yours")
     parser.add_argument("--all-merged-branches", action="store_true", help="delete every merged branch, not only ones named like an agent's")
+    parser.add_argument("--older-than", type=float, default=0, metavar="DAYS", help="leave alone any worktree or scratch folder worked in during the last DAYS days (for unattended runs: an agent that has just started looks merged and clean)")
     args = parser.parse_args()
+    if args.older_than < 0:
+        parser.error("--older-than can't be negative")
 
     roots = [Path(os.path.expanduser(root)).resolve() for root in args.roots]
     missing = [str(root) for root in roots if not root.is_dir()]
@@ -440,7 +475,7 @@ def main() -> int:
         repos.extend(repo for repo in find_repos(root, args.depth) if repo not in repos)
 
     trusted = {Path(os.path.expanduser(path)).resolve() for path in args.trust}
-    reports = [scan_repo(repo, roots, args.include_external, args.all_merged_branches, trusted) for repo in repos]
+    reports = [scan_repo(repo, roots, args.include_external, args.all_merged_branches, trusted, args.older_than * 86400) for repo in repos]
     log: list[str] = []
     if args.apply:
         for report in reports:
