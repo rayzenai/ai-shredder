@@ -10,11 +10,23 @@ is provably finished.
 
 ## Install
 
-One command. Nothing else to set up.
+One command installs it:
 
 ```bash
 git clone https://github.com/rayzenai/ai-shredder ~/.claude/skills/ai-shredder
 ```
+
+That lets you clean by asking your agent. To also have it clean by itself
+every day, install and turn the schedule on in one go, naming the folders
+your code is in:
+
+```bash
+git clone https://github.com/rayzenai/ai-shredder ~/.claude/skills/ai-shredder \
+  && python3 ~/.claude/skills/ai-shredder/scripts/schedule.py install ~/code ~/work
+```
+
+The schedule is a separate step on purpose: it deletes without asking, so
+it only starts when you say which folders it may clean.
 
 Needs git and Python 3.9 or newer. Start a new agent session afterwards so
 it picks the skill up.
