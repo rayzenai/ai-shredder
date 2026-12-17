@@ -134,6 +134,36 @@ prints the exact text.
 | `--include-external` | Also clear merged, clean worktrees that live outside the scanned folders, such as in another app's data folder. |
 | `--all-merged-branches` | Delete every merged branch, not only ones named like an agent's. |
 
+## Desktop app
+
+`app/` holds a small menu bar app for macOS around the same script. It cleans
+the folders you choose every day, shows what went, and lists what is waiting
+for you and why. It removes nothing the script would not, and always leaves
+alone anything worked in during at least the last day.
+
+[Download version 0.1.0](https://github.com/rayzenai/ai-shredder/releases/tag/v0.1.0)
+for a Mac with Apple silicon and macOS 12 or newer. Open the DMG and drag the
+app to Applications. It is signed by Rayzen Tech and notarized by Apple.
+
+- It takes over from `schedule.py`: on starting it copies that schedule's
+  folders and time, then turns it off, so nothing is cleaned twice.
+- Settings and 90 days of reports are JSON files in `~/.ai-shredder`.
+- It needs git and Python 3.9 or newer, and says so when they are missing.
+- The menu bar may be full: macOS then hides the icon. Opening the app again
+  always shows its window.
+
+To build it yourself, with Rust and node installed:
+
+```bash
+cp app/mac_release.env.example app/mac_release.env   # your signing identity
+./app/build_mac.sh                                   # signed, notarized DMG in app/dist
+(cd app/src-tauri && cargo test)
+```
+
+The code is written to run on Linux too, but has not been built or tried
+there yet. GNOME shows no tray icons without an extension; opening the app
+again shows its window there as well.
+
 ## AI agents
 
 If you are an AI agent asked to set this skill up, do exactly this.

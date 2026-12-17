@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 .DS_Store
+app/src-tauri/target/
+app/src-tauri/gen/
+app/dist/
+app/mac_release.env

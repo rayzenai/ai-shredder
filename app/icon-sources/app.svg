@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <pattern id="hatch" width="28" height="28" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="28" height="28" fill="#fff"/><rect width="9" height="28" fill="#B9C8EC"/>
+    </pattern>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#3150A0"/>
+  <rect x="312" y="206" width="400" height="290" rx="20" fill="#fff"/>
+  <rect x="372" y="276" width="280" height="30" rx="15" fill="#8FA5DA"/>
+  <rect x="372" y="342" width="200" height="30" rx="15" fill="#8FA5DA"/>
+  <g fill="url(#hatch)">
+    <rect x="312" y="520" width="64" height="236" rx="8"/>
+    <rect x="396" y="520" width="64" height="296" rx="8"/>
+    <rect x="480" y="520" width="64" height="204" rx="8"/>
+    <rect x="564" y="520" width="64" height="272" rx="8"/>
+    <rect x="648" y="520" width="64" height="222" rx="8"/>
+  </g>
+  <rect x="216" y="458" width="592" height="92" rx="46" fill="#17264F"/>
+</svg>
