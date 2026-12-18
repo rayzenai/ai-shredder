@@ -1,6 +1,6 @@
 [package]
 name = "ai-shredder"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cleans up what AI coding agents leave behind in git repositories"
 edition = "2021"
 

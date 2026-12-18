@@ -2,6 +2,10 @@
 
 Cleans up what AI coding agents leave behind in your git repositories.
 
+It comes as a skill for your coding agent, described below, and as a
+[Mac menu bar app](#desktop-app) that cleans every day by itself
+([download](https://rayzentech.com/ai-shredder)).
+
 Claude Code, Codex, Cursor and others work in git worktrees and side
 branches, and rarely tidy up. After a few weeks a machine holds gigabytes of
 finished worktrees, dozens of merged branches and stray scratch folders.
@@ -141,9 +145,10 @@ the folders you choose every day, shows what went, and lists what is waiting
 for you and why. It removes nothing the script would not, and always leaves
 alone anything worked in during at least the last day.
 
-[Download version 0.1.0](https://github.com/rayzenai/ai-shredder/releases/tag/v0.1.0)
-for a Mac with Apple silicon and macOS 12 or newer. Open the DMG and drag the
-app to Applications. It is signed by Rayzen Tech and notarized by Apple.
+[Download the latest version](https://github.com/rayzenai/ai-shredder/releases/latest)
+for any Mac, Apple silicon or Intel, with macOS 12 or newer. Open the DMG and
+drag the app to Applications. It is signed by Rayzen Tech and notarized by
+Apple.
 
 - It takes over from `schedule.py`: on starting it copies that schedule's
   folders and time, then turns it off, so nothing is cleaned twice.
@@ -152,9 +157,24 @@ app to Applications. It is signed by Rayzen Tech and notarized by Apple.
 - The menu bar may be full: macOS then hides the icon. Opening the app again
   always shows its window.
 
+To remove the app:
+
+1. In its Settings, turn off "Start at login".
+2. Choose "Quit AI Shredder" from its menu bar icon. If the icon is hidden,
+   quit it in Activity Monitor.
+3. Move AI Shredder from Applications to the Trash.
+4. To also remove its settings and reports, delete `~/.ai-shredder`,
+   `~/Library/Caches/com.rayzentech.aishredder` and
+   `~/Library/WebKit/com.rayzentech.aishredder`.
+
+If you trashed the app before step 1, delete
+`~/Library/LaunchAgents/AI Shredder.plist` as well. Removing the app does not
+turn `schedule.py` back on; run its `install` again if you want that.
+
 To build it yourself, with Rust and node installed:
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cp app/mac_release.env.example app/mac_release.env   # your signing identity
 ./app/build_mac.sh                                   # signed, notarized DMG in app/dist
 (cd app/src-tauri && cargo test)
